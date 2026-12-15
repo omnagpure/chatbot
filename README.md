@@ -8,7 +8,9 @@ A simple web chatbot: a friendly, concise AI assistant built with **Python (Flas
 - AskBot's personality comes from a system prompt: helpful, short answers, simple language, says so when it doesn't know
 - **Stop** button to cut a reply short, and a **Copy** button on every reply
 - The chat is **saved in your browser**, so it survives a page refresh
-- Suggestion buttons on the empty screen; light and dark mode; works on phones
+- **Light / dark theme toggle** (remembers your choice; follows your system until you pick one)
+- Clean black-and-grey design: IBM Plex type, one accent colour, timestamps, a typing cursor, character counter; works on phones
+- Suggestion buttons on the empty screen, and the active model shown in the header
 - Friendly error messages with a **Try again** button
 - **Automatic retries:** when Gemini is busy, AskBot waits a moment and tries again (exponential backoff), then switches to a backup model
 - Safe to share: the API key stays on the server, debug mode is off by default, a production server (waitress) is used, and each user is limited to 20 messages a minute

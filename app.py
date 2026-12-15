@@ -166,7 +166,7 @@ def ndjson(**fields):
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", model=MODEL)
 
 
 @app.post("/api/chat")
