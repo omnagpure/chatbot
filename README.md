@@ -9,7 +9,8 @@ A simple web chatbot: a friendly, concise AI assistant built with **Python (Flas
 - **Stop** button to cut a reply short, and a **Copy** button on every reply
 - The chat is **saved in your browser**, so it survives a page refresh
 - Suggestion buttons on the empty screen; light and dark mode; works on phones
-- Friendly error messages with a **Try again** button; automatic switch to a backup model when Google is busy
+- Friendly error messages with a **Try again** button
+- **Automatic retries:** when Gemini is busy, AskBot waits a moment and tries again (exponential backoff), then switches to a backup model
 - Safe to share: the API key stays on the server, debug mode is off by default, a production server (waitress) is used, and each user is limited to 20 messages a minute
 
 ## Setup
@@ -38,6 +39,7 @@ A simple web chatbot: a friendly, concise AI assistant built with **Python (Flas
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Main model |
 | `GEMINI_FALLBACK_MODEL` | `gemini-3.1-flash-lite` | Backup model used when the main one is busy |
 | `RATE_LIMIT_PER_MINUTE` | `20` | Max messages per user per minute |
+| `RETRY_ATTEMPTS` | `2` | Extra tries per model when Gemini is busy (waits ~0.5s, then ~1s) |
 | `PORT` / `HOST` | `5000` / `127.0.0.1` | Where the server listens (use `HOST=0.0.0.0` when hosting online) |
 | `FLASK_DEBUG` | `0` | Set to `1` for auto-reload and the debugger while developing. **Never online.** |
 

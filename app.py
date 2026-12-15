@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import threading
 import time
 from collections import defaultdict, deque
@@ -18,6 +19,9 @@ FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")  # 
 MAX_MESSAGE_CHARS = 4000
 MAX_HISTORY = 20  # only send the most recent messages to the model
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "20"))  # messages per user (IP) per minute
+RETRY_ATTEMPTS = int(os.getenv("RETRY_ATTEMPTS", "2"))  # extra tries per model when Gemini is busy
+RETRY_BASE_DELAY = 0.5  # seconds before the first retry; doubles each time
+RETRY_BUDGET = 10  # max seconds spent waiting between retries for one message
 
 SYSTEM_PROMPT = """You are AskBot, a friendly and concise AI assistant.
 - Be helpful and warm.
@@ -73,9 +77,21 @@ def is_timeout(e):
     return "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower()
 
 
+def is_quick_failure(e):
+    """Busy / rate-limited errors that come back fast and often clear up in a second:
+    worth waiting briefly and trying the SAME model again."""
+    return isinstance(e, errors.APIError) and e.code in (429, 500, 503)
+
+
 def is_retryable(e):
-    """Overloaded or slow: worth trying the backup model."""
-    return (isinstance(e, errors.APIError) and e.code in (500, 503, 504)) or is_timeout(e)
+    """Overloaded or slow: worth trying the backup model.
+    (Slow failures - 504 or a timeout - go straight to the backup: retrying would just wait again.)"""
+    return is_quick_failure(e) or (isinstance(e, errors.APIError) and e.code == 504) or is_timeout(e)
+
+
+def backoff_delay(attempt):
+    """Exponential backoff with jitter: ~0.5s, ~1s, ~2s... Jitter avoids everyone retrying at once."""
+    return RETRY_BASE_DELAY * (2 ** attempt) * random.uniform(0.8, 1.2)
 
 
 def friendly_error(e):
@@ -105,21 +121,41 @@ def friendly_error(e):
 def start_stream(contents):
     """Start a streamed reply and wait for its first piece.
 
-    Tries the main model, then the backup if the main one is overloaded or slow.
+    Retry plan:
+      1. Main model. On a quick "busy" error (429/500/503), wait a little and try it again,
+         up to RETRY_ATTEMPTS extra times, with growing waits (exponential backoff).
+      2. If it still fails, or was slow (504/timeout), switch to the backup model,
+         which gets the same retries.
+      3. Never spend more than RETRY_BUDGET seconds waiting between tries.
     Returns (first_chunk, rest_of_stream). Errors surface here, before anything is
     sent to the browser, so they can still be returned as a normal error response.
     """
     config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, temperature=0.7)
     models = [MODEL] + ([FALLBACK_MODEL] if FALLBACK_MODEL and FALLBACK_MODEL != MODEL else [])
+    waited = 0.0  # seconds spent sleeping between retries for this message
     for i, model in enumerate(models):
-        try:
-            stream = iter(get_client().models.generate_content_stream(
-                model=model, contents=contents, config=config))
-            return next(stream, None), stream
-        except Exception as e:
-            if i == len(models) - 1 or not is_retryable(e):
+        for attempt in range(RETRY_ATTEMPTS + 1):
+            try:
+                stream = iter(get_client().models.generate_content_stream(
+                    model=model, contents=contents, config=config))
+                first = next(stream, None)
+                if attempt or i:
+                    app.logger.warning("Recovered: %s answered on try %d", model, attempt + 1)
+                return first, stream
+            except Exception as e:
+                delay = backoff_delay(attempt)
+                within_budget = waited + delay <= RETRY_BUDGET
+                if is_quick_failure(e) and attempt < RETRY_ATTEMPTS and within_budget:
+                    app.logger.warning("%s busy (%s); waiting %.1fs, then retry %d of %d",
+                                       model, getattr(e, "code", e), delay, attempt + 1, RETRY_ATTEMPTS)
+                    time.sleep(delay)
+                    waited += delay
+                    continue
+                if i < len(models) - 1 and is_retryable(e):
+                    app.logger.warning("%s failed (%s); switching to backup %s",
+                                       model, getattr(e, "code", e), models[i + 1])
+                    break  # on to the backup model
                 raise
-            app.logger.warning("%s is overloaded or slow (%s); retrying with %s", model, e, models[i + 1])
 
 
 def ndjson(**fields):

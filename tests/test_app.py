@@ -21,7 +21,11 @@ def api_error(code):
 
 
 class FakeModels:
-    """Stands in for client.models. `plan` maps model name -> list of texts, or an exception."""
+    """Stands in for client.models.
+
+    `plan` maps model name -> what each call returns: a list of texts (a reply) or an
+    exception. Wrap several outcomes in a tuple to give one per call, e.g. (error, ["ok"]).
+    """
 
     def __init__(self, plan):
         self.plan = plan
@@ -30,12 +34,23 @@ class FakeModels:
     def generate_content_stream(self, model, contents, config):
         self.calls.append({"model": model, "contents": contents, "config": config})
         result = self.plan[model]
+        if isinstance(result, tuple):  # one outcome per call; the last one repeats
+            tries = sum(1 for c in self.calls if c["model"] == model)
+            result = result[min(tries, len(result)) - 1]
         if isinstance(result, Exception):
             def failing():
                 raise result
                 yield  # makes this a generator, like the real SDK's lazy stream
             return failing()
         return (chunk(t) for t in result)
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """Skip the real backoff sleeps and record how long AskBot would have waited."""
+    recorded = []
+    monkeypatch.setattr(askbot.time, "sleep", recorded.append)
+    return recorded
 
 
 @pytest.fixture
@@ -56,7 +71,9 @@ def fake(monkeypatch):
 
 def post(client, *messages):
     msgs = [{"role": r, "content": c} for r, c in messages]
-    return client.post("/api/chat", json={"messages": msgs})
+    res = client.post("/api/chat", json={"messages": msgs})
+    res.get_data()  # read the whole (streamed) reply now, so the stream is finished cleanly
+    return res
 
 
 def events(response):
@@ -107,11 +124,46 @@ def test_rejects_bad_input(client, body):
 
 # ---------- errors and backup model ----------
 
-def test_falls_back_when_main_model_busy(client, fake):
+def test_retries_same_model_after_busy_error(client, fake, waits):
+    models = fake({askbot.MODEL: (api_error(503), ["Second try worked"])})
+    res = post(client, ("user", "Hi"))
+    assert events(res)[0] == {"delta": "Second try worked"}
+    assert [c["model"] for c in models.calls] == [askbot.MODEL, askbot.MODEL]
+    assert len(waits) == 1 and 0.3 < waits[0] < 0.7  # ~0.5s first backoff
+
+
+def test_backoff_grows_each_retry(client, fake, waits):
+    fake({askbot.MODEL: (api_error(503), api_error(503), ["ok"])})
+    post(client, ("user", "Hi"))
+    assert len(waits) == 2 and waits[1] > waits[0]  # ~0.5s, then ~1s
+
+
+def test_retries_quota_error(client, fake):
+    models = fake({askbot.MODEL: (api_error(429), ["ok"])})
+    assert events(post(client, ("user", "Hi")))[0] == {"delta": "ok"}
+    assert len(models.calls) == 2
+
+
+def test_falls_back_when_main_model_stays_busy(client, fake):
     models = fake({askbot.MODEL: api_error(503), askbot.FALLBACK_MODEL: ["From backup"]})
     res = post(client, ("user", "Hi"))
     assert events(res)[0] == {"delta": "From backup"}
+    tries = 1 + askbot.RETRY_ATTEMPTS
+    assert [c["model"] for c in models.calls] == [askbot.MODEL] * tries + [askbot.FALLBACK_MODEL]
+
+
+def test_slow_error_skips_straight_to_backup(client, fake, waits):
+    models = fake({askbot.MODEL: api_error(504), askbot.FALLBACK_MODEL: ["From backup"]})
+    post(client, ("user", "Hi"))
     assert [c["model"] for c in models.calls] == [askbot.MODEL, askbot.FALLBACK_MODEL]
+    assert waits == []
+
+
+def test_retry_budget_limits_waiting(client, fake, waits, monkeypatch):
+    monkeypatch.setattr(askbot, "RETRY_ATTEMPTS", 10)
+    fake({askbot.MODEL: api_error(503), askbot.FALLBACK_MODEL: api_error(503)})
+    post(client, ("user", "Hi"))
+    assert sum(waits) <= askbot.RETRY_BUDGET
 
 
 def test_both_models_busy_gives_friendly_error(client, fake):
@@ -121,11 +173,12 @@ def test_both_models_busy_gives_friendly_error(client, fake):
     assert "busy" in res.get_json()["error"]
 
 
-def test_bad_key_is_not_retried(client, fake):
+def test_bad_key_is_not_retried(client, fake, waits):
     models = fake({askbot.MODEL: api_error(403), askbot.FALLBACK_MODEL: ["never used"]})
     res = post(client, ("user", "Hi"))
     assert "API key" in res.get_json()["error"]
     assert len(models.calls) == 1
+    assert waits == []
 
 
 def test_missing_key(client, monkeypatch):
