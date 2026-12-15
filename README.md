@@ -4,11 +4,13 @@ A simple web chatbot: a friendly, concise AI assistant built with **Python (Flas
 
 ## Features
 - Chat interface with a message box, a **Send** button and a **Clear chat** button
-- Real LLM replies from Google Gemini, which has a free tier
+- Real LLM replies from Google Gemini (free tier), **streamed word by word** as they are written
 - AskBot's personality comes from a system prompt: helpful, short answers, simple language, says so when it doesn't know
-- Friendly error messages for a missing or wrong key, rate limits, network problems and server errors
-- Responsive layout for desktop and mobile
-- The API key stays on the server and never reaches the browser
+- **Stop** button to cut a reply short, and a **Copy** button on every reply
+- The chat is **saved in your browser**, so it survives a page refresh
+- Suggestion buttons on the empty screen; light and dark mode; works on phones
+- Friendly error messages with a **Try again** button; automatic switch to a backup model when Google is busy
+- Safe to share: the API key stays on the server, debug mode is off by default, a production server (waitress) is used, and each user is limited to 20 messages a minute
 
 ## Setup
 
@@ -29,15 +31,34 @@ A simple web chatbot: a friendly, concise AI assistant built with **Python (Flas
    ```
    Then open http://localhost:5000
 
+## Settings (in `.env`, all optional except the key)
+| Setting | Default | What it does |
+|---|---|---|
+| `GEMINI_API_KEY` | – | Your Gemini API key (required) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Main model |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.1-flash-lite` | Backup model used when the main one is busy |
+| `RATE_LIMIT_PER_MINUTE` | `20` | Max messages per user per minute |
+| `PORT` / `HOST` | `5000` / `127.0.0.1` | Where the server listens (use `HOST=0.0.0.0` when hosting online) |
+| `FLASK_DEBUG` | `0` | Set to `1` for auto-reload and the debugger while developing. **Never online.** |
+
+## Tests
+The tests use a fake Gemini, so they need no API key or internet:
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+They also run automatically on GitHub (GitHub Actions) on every push.
+
 ## Project structure
 ```
-app.py               Flask server: system prompt, /api/chat endpoint, error handling
-templates/index.html Chat page
-static/style.css     Styles (responsive)
-static/script.js     Sends messages, shows replies, clears the chat
+app.py                     Flask server: system prompt, streaming /api/chat endpoint,
+                           backup model, rate limiting, error handling
+templates/index.html       Chat page
+static/style.css           Styles (responsive, light and dark)
+static/script.js           Streams replies, stop/copy/clear, saves the chat in the browser
+tests/test_app.py          Automated tests
+.github/workflows/tests.yml  Runs the tests on GitHub
 ```
 
 ## How it works
-The browser keeps the conversation and sends it to `POST /api/chat`. The server adds the AskBot system prompt, calls Gemini and sends back the reply. If something fails, the server returns a short, readable error, and the page shows it in red without crashing.
-
-To use a different model, set `GEMINI_MODEL` in `.env`.
+The browser keeps the conversation and sends it to `POST /api/chat`. The server adds the AskBot system prompt and asks Gemini for a reply, trying the backup model if the main one is busy. The reply is streamed back as one JSON line per piece (`{"delta": "..."}`, then `{"done": true}`), and the page adds each piece to the chat bubble as it arrives. If something fails, the server sends a short, readable error and the page shows it with a Try again button.

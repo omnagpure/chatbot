@@ -225,6 +225,30 @@ textarea::placeholder { color: var(--muted); }
 .send-btn:hover:not(:disabled) { transform: scale(1.05); }
 .send-btn:disabled { opacity: .4; cursor: not-allowed; }
 
+.send-btn .icon-stop { display: none; }
+.send-btn.stop .icon-send { display: none; }
+.send-btn.stop .icon-stop { display: block; }
+.send-btn.stop { background: var(--text); color: var(--panel); }
+
+/* copy button under bot replies: shows on hover (always visible on touch screens) */
+.row.bot { flex-wrap: wrap; }
+.copy-btn {
+  flex-basis: 100%;
+  margin: -6px 0 0 40px;
+  padding: 2px 0;
+  text-align: left;
+  font: inherit; font-size: .74rem;
+  color: var(--muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .15s, color .15s;
+}
+.row.bot:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+.copy-btn:hover { color: var(--accent); }
+@media (hover: none) { .copy-btn { opacity: 1; } }
+
 .hint { margin: 6px 0 0; font-size: .72rem; color: var(--muted); text-align: center; }
 
 /* ---------- accessibility ---------- */
